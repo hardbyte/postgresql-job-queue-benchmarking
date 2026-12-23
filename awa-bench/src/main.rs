@@ -163,10 +163,18 @@ pub(crate) async fn prepare_queue_storage_with_config(
 ) -> (QueueStorage, QueueStorageConfig) {
     migrations::run(pool).await.unwrap();
     let store = QueueStorage::new(config.clone()).expect("Invalid QueueStorageConfig");
-    store
-        .install(pool)
+    // A restarted replica finds its schema installed and active. Installing
+    // again would run DDL on hot tables under load, which awa's own workers
+    // don't do on start.
+    let active = QueueStorage::active_schema(pool)
         .await
-        .expect("Failed to install queue_storage backend");
+        .expect("Failed to read the active queue_storage schema");
+    if reset || active.as_deref() != Some(store.schema()) {
+        store
+            .install(pool)
+            .await
+            .expect("Failed to install queue_storage backend");
+    }
     if reset {
         store
             .reset(pool)
