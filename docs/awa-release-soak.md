@@ -188,5 +188,5 @@ later): a key is free again after its finished job is pruned, a key inserted
 with `period` is held to the end of its window whatever is pruned, and every
 accepted job completes exactly once. Run it with the interpreter of an awa
 checkout's Python bindings, against an empty database. It exits 1 on a
-violation and 2 when the run proves nothing. Keep `--bound` above the time the
-queue ring takes to turn over, 16 seconds by default.
+violation and 2 when the run proves nothing. Keep `--bound` above the queue
+ring's slot count, 16 by default.

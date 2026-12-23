@@ -10,8 +10,8 @@ every handler call. It needs awa 0.6.21 or later (unique_opts "period").
 
 Producers:
 - plain: a pool of keys with the default unique options. A key may be accepted
-  again only once its last job has finished, and must be accepted again within
-  --bound seconds of that.
+  again only once its last job has finished, and must be accepted again once the ring has
+  rotated --bound times since.
 - period: a pool of keys held with unique_opts={"period": N}. A key is accepted
   at most once in a window (windows start at multiples of N seconds since the
   epoch), however often its job is pruned, and again in a later window.
@@ -35,8 +35,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import awa
-
-RING_SLOTS = 16
 
 
 @dataclass
@@ -65,6 +63,8 @@ class Soak:
         self.client = awa.AsyncClient(os.environ["DATABASE_URL"], max_connections=30)
         self.completed = collections.Counter()
         self.finished_at = {}
+        self.finished_gen = {}
+        self.generation = 0
         self.accepted = {}
         self.cancelled = set()
         self.counts = collections.Counter()
@@ -86,16 +86,18 @@ class Soak:
             (Filler, "filler", 0.0),
         ):
 
-            def bind(pause):
+            def bind(pause, queue):
                 async def handle(job):
                     if pause:
                         await asyncio.sleep(pause)
                     self.completed[job.id] += 1
                     self.finished_at[job.id] = time.time()
+                    if queue == "plain":
+                        self.finished_gen[job.id] = self.generation
 
                 return handle
 
-            self.client.task(args_type, queue=queue)(bind(pause))
+            self.client.task(args_type, queue=queue)(bind(pause, queue))
 
     async def insert(self, lane, args, **kwargs):
         try:
@@ -107,16 +109,21 @@ class Soak:
         self.accepted[job.id] = lane
         return job.id
 
-    def overdue(self, owner, now):
-        done = self.finished_at.get(owner)
-        return done is not None and now - done > self.o.bound
+    def overdue(self, owner):
+        """Whether the ring has turned over since the job finished.
+
+        An unclaimed job stops the ring, and rightly keeps every key with it,
+        so the bound counts rotations, not seconds.
+        """
+        done = self.finished_gen.get(owner)
+        return done is not None and self.generation - done > self.o.bound
 
     async def plain(self, keys):
         """Each key belongs to one producer, so its inserts never overlap."""
         owner = {}
         while not self.stop.is_set():
             key = random.choice(keys)
-            asked = time.time()
+            overdue = self.overdue(owner.get(key))
             job = await self.insert(
                 "plain", PlainKey(key), unique_opts={"by_args": True}
             )
@@ -129,12 +136,12 @@ class Soak:
                 owner[key] = job
             elif last is None:
                 self.violation("plain_refused_without_owner", key=key)
-            elif self.overdue(last, asked):
+            elif overdue:
                 self.violation(
                     "plain_key_not_released",
                     key=key,
                     owner=last,
-                    after_s=asked - self.finished_at[last],
+                    rotations=self.generation - self.finished_gen[last],
                 )
             await asyncio.sleep(random.uniform(0, 0.05))
 
@@ -176,8 +183,13 @@ class Soak:
 
     async def cancel(self):
         n = 0
+        batch = []
         while not self.stop.is_set():
-            jobs = []
+            # A backlog here would stop the ring.
+            if any(j not in self.cancelled and not self.completed[j] for j in batch):
+                await asyncio.sleep(0.05)
+                continue
+            jobs = batch = []
             for _ in range(8):
                 n += 1
                 jobs.append(await self.insert("cancel", Batch(n)))
@@ -191,7 +203,6 @@ class Soak:
                 if "job not found" not in str(error):
                     raise
                 self.counts["cancelled_too_late"] += 1
-            await asyncio.sleep(0.2)
 
     async def filler(self):
         n = 0
@@ -226,6 +237,12 @@ class Soak:
             if j not in self.cancelled and not self.completed[j]
         )
 
+    async def watch_ring(self):
+        while not self.stop.is_set():
+            ring = await self.query("SELECT generation FROM awa.queue_ring_state")
+            self.generation = ring["generation"]
+            await asyncio.sleep(1)
+
     async def sampler(self):
         while not self.stop.is_set():
             print(json.dumps({**await self.sample(), **self.counts}), flush=True)
@@ -241,7 +258,7 @@ class Soak:
             [("plain", 16), ("period", 16), ("cancel", 2), ("filler", 16)],
             leader_election_interval_ms=1000,
         )
-        tasks = [self.sampler(), self.cancel()]
+        tasks = [self.sampler(), self.watch_ring(), self.cancel()]
         for i in range(8):
             tasks.append(self.plain(range(i, self.o.keys, 8)))
             tasks.append(self.period(range(i, self.o.keys, 8)))
@@ -269,7 +286,7 @@ class Soak:
                 self.violation("lost", lane=lane, job=job)
         rotations = self.samples[-1]["generation"] - self.samples[0]["generation"]
         problems = list(crashed)
-        if rotations <= RING_SLOTS:
+        if rotations <= max(self.o.bound, self.o.seconds / 4):
             problems.append(f"the queue ring rotated only {rotations} times")
         if not self.counts["cancelled"]:
             problems.append("no job was cancelled")
@@ -306,7 +323,10 @@ def main():
         "--period", type=int, default=120, help="seconds a period key is held"
     )
     p.add_argument(
-        "--bound", type=int, default=90, help="seconds a finished job may keep its key"
+        "--bound",
+        type=int,
+        default=40,
+        help="ring rotations a finished job may keep its key for",
     )
     p.add_argument(
         "--filler-rate", type=float, default=100, help="ordinary jobs a second"
