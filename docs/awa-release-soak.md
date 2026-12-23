@@ -170,3 +170,13 @@ per-cell medians and fails the candidate when:
 - total Postgres private memory at 25 idle minutes is more than 50 MB above
   it, or any pooled connection grows more than 8 MB after minute 6.
 
+
+Give an arm its own settings with `ARM_ENV_<arm>`; two arms may then share a
+revision. This compares awa 0.7's opt-in claim routing with it off:
+
+    ARMS="off=<sha> on=<sha>" ARM_ENV_on="AWA_CLAIM_ROUTES=1" \
+      bash scripts/run_awa_release_ab.sh
+
+`SMOKE=1` runs every phase for 15 seconds to check a setup.
+`python3 scripts/awa_collect_results.py <dir>` gathers the A/B, soak and
+persona-soak results under `<dir>` into one `results.md` and a small archive.

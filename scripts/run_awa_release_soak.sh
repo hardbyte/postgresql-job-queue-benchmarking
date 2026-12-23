@@ -34,6 +34,8 @@ export AWA_SOAK_DIAGNOSTICS=1 BENCH_EVIDENCE_QUERIES=1
 export BENCH_EVIDENCE_EVERY_S="${BENCH_EVIDENCE_EVERY_S:-10}"
 RESULTS_ROOT="${RESULTS_ROOT:-$ROOT/results/$(date -u +%Y-%m-%d)-awa-release-soak}"
 mkdir -p "$RESULTS_ROOT/logs"
+# run_index.tsv holds run directories relative to this checkout.
+echo "$ROOT" > "$RESULTS_ROOT/checkout.txt"
 RUN_INDEX="$RESULTS_ROOT/run_index.tsv"
 [[ -f "$RUN_INDEX" ]] || echo -e "section\tcell_id\tsystems\trun_dir\texit_code\tstarted_at\tended_at" > "$RUN_INDEX"
 MASTER_LOG="$RESULTS_ROOT/run.log"
