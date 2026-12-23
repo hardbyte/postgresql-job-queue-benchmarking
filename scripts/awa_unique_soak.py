@@ -220,11 +220,27 @@ class Soak:
         finally:
             await tx.rollback()
 
+    async def find_ring(self):
+        """Pick the relation that holds the queue ring's generation.
+
+        0.7 records rotations in a ledger, and sets the generation in
+        `queue_ring_state` to -1 once the ledger is authoritative. It keeps the
+        ledger up to date before that too.
+        """
+        row = await self.query(
+            "SELECT to_regclass('awa.queue_ring_rotations') IS NOT NULL AS ledger"
+        )
+        self.ring = (
+            "(SELECT max(generation) AS generation FROM awa.queue_ring_rotations) AS ring"
+            if row["ledger"]
+            else "awa.queue_ring_state"
+        )
+
     async def sample(self):
         ring = await self.query(
             "SELECT generation, (SELECT count(*) FROM awa.job_unique_claims) AS claims, "
             "(SELECT count(*) FROM awa.job_unique_claims WHERE job_id < 0) AS holds "
-            "FROM awa.queue_ring_state"
+            f"FROM {self.ring}"
         )
         row = {"at": time.time(), **ring, "pending": self.pending()}
         self.samples.append(row)
@@ -239,7 +255,7 @@ class Soak:
 
     async def watch_ring(self):
         while not self.stop.is_set():
-            ring = await self.query("SELECT generation FROM awa.queue_ring_state")
+            ring = await self.query(f"SELECT generation FROM {self.ring}")
             self.generation = ring["generation"]
             await asyncio.sleep(1)
 
@@ -253,6 +269,7 @@ class Soak:
 
     async def run(self):
         await self.client.migrate()
+        await self.find_ring()
         self.register()
         await self.client.start(
             [("plain", 16), ("period", 16), ("cancel", 2), ("filler", 16)],
