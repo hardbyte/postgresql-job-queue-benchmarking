@@ -180,3 +180,13 @@ revision. This compares awa 0.7's opt-in claim routing with it off:
 `SMOKE=1` runs every phase for 15 seconds to check a setup.
 `python3 scripts/awa_collect_results.py <dir>` gathers the A/B, soak and
 persona-soak results under `<dir>` into one `results.md` and a small archive.
+
+## Unique keys while the ring prunes
+
+`scripts/awa_unique_soak.py` checks how long a unique key lasts (awa 0.6.21 and
+later): a key is free again after its finished job is pruned, a key inserted
+with `period` is held to the end of its window whatever is pruned, and every
+accepted job completes exactly once. Run it with the interpreter of an awa
+checkout's Python bindings, against an empty database. It exits 1 on a
+violation and 2 when the run proves nothing. Keep `--bound` above the time the
+queue ring takes to turn over, 16 seconds by default.
