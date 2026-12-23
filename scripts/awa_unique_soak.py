@@ -303,7 +303,9 @@ class Soak:
                 self.violation("lost", lane=lane, job=job)
         rotations = self.samples[-1]["generation"] - self.samples[0]["generation"]
         problems = list(crashed)
-        if rotations <= max(self.o.bound, self.o.seconds / 4):
+        # Twice the bound, so a key kept past it had time to show. 0.6 rotates about
+        # once a second and 0.7 far less often, so time is no guide.
+        if rotations <= 2 * self.o.bound:
             problems.append(f"the queue ring rotated only {rotations} times")
         if not self.counts["cancelled"]:
             problems.append("no job was cancelled")
