@@ -176,6 +176,28 @@ pub(crate) async fn prepare_queue_storage_with_config(
     (store, config)
 }
 
+/// `AWA_CLAIM_ROUTES=1` turns on awa 0.7's opt-in compact claim routing
+/// (schema v066). It runs before this process registers a runtime: activation
+/// refuses a live runtime below 0.7.0, which includes 0.7 prereleases.
+pub(crate) async fn enable_claim_routes(pool: &PgPool, schema: &str) {
+    if std::env::var("AWA_CLAIM_ROUTES").as_deref() != Ok("1") {
+        return;
+    }
+    sqlx::query("SELECT awa.configure_claim_routes($1, true)")
+        .bind(schema)
+        .execute(pool)
+        .await
+        .expect("AWA_CLAIM_ROUTES=1 needs awa schema v066 and no live runtime");
+    let enabled: bool = sqlx::query_scalar(runtime_sql(&format!(
+        "SELECT enabled FROM {schema}.claim_route_state"
+    )))
+    .fetch_one(pool)
+    .await
+    .expect("Failed to read claim_route_state");
+    assert!(enabled, "compact claim routing did not turn on");
+    eprintln!("[awa] compact claim routing on");
+}
+
 // ── Job type ──────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, JobArgs)]

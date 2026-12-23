@@ -28,14 +28,5 @@ if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
   rev="$resolved"
 fi
 
-sed -i -E \
-  -e "s#^(awa-(model|worker|macros) = \{ git = \"$repo\", rev = )\"[0-9a-f]+\"#\1\"$rev\"#" \
-  -e 's|^sqlx = \{ version = "0\.8"|sqlx = { version = "0.9"|' \
-  "$manifest"
-grep -q '^default = \["awa07"\]' "$manifest" \
-  || sed -i 's|^awa07 = \[\]$|default = ["awa07"]\nawa07 = []|' "$manifest"
-
-grep -c "rev = \"$rev\"" "$manifest" | grep -qx 3 \
-  || { echo "awa-model/worker/macros pins not rewritten in $manifest" >&2; exit 1; }
-cargo fetch --manifest-path "$manifest"
+bash "$(dirname "$0")/awa_pin.sh" "$rev" "$root" "$repo"
 grep -E '^(default|awa-|sqlx)' "$manifest"

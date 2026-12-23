@@ -484,10 +484,12 @@ async fn insert_in_application_transaction(
     loop {
         let result: Result<usize, awa_model::AwaError> = async {
             let mut tx = pool.begin().await.map_err(awa_model::AwaError::from)?;
-            sqlx::query(&format!("SET TRANSACTION ISOLATION LEVEL {level}"))
-                .execute(&mut *tx)
-                .await
-                .map_err(awa_model::AwaError::from)?;
+            sqlx::query(super::runtime_sql(&format!(
+                "SET TRANSACTION ISOLATION LEVEL {level}"
+            )))
+            .execute(&mut *tx)
+            .await
+            .map_err(awa_model::AwaError::from)?;
             let inserted = awa_model::insert_many(&mut *tx, params).await?.len();
             tx.commit().await.map_err(awa_model::AwaError::from)?;
             Ok(inserted)
@@ -775,7 +777,10 @@ pub async fn run() {
         super::StorageEngineMode::QueueStorage => {
             let storage = super::queue_storage_config_with_receipts_default(true);
             let (store, storage) = if instance_id() == 0 {
-                super::prepare_queue_storage_with_config(&pool, storage, false).await
+                let prepared =
+                    super::prepare_queue_storage_with_config(&pool, storage, false).await;
+                super::enable_claim_routes(&pool, prepared.0.schema()).await;
+                prepared
             } else {
                 wait_for_queue_storage_substrate(&pool, &storage).await;
                 (

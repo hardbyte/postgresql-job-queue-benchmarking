@@ -19,8 +19,8 @@
 //! the haystack).
 
 use awa_model::batch_operations::{
-    get_batch_operation, submit_batch_operation, BatchOperationFilter, BatchOperationSpec,
-    BatchOperationState, SubmitBatchOperation,
+    get_batch_operation, submit_batch_operation, BatchOperationSpec, BatchOperationState,
+    SubmitBatchOperation,
 };
 use awa_model::{
     admin, insert_many_copy_from_pool, AwaError, InsertOpts, InsertParams, JobRow, JobState,
@@ -490,11 +490,7 @@ impl Operator {
             pool,
             SubmitBatchOperation {
                 spec,
-                filter: BatchOperationFilter {
-                    queue: Some(queue),
-                    state: Some(JobState::Available),
-                    ..Default::default()
-                },
+                filter: available_in_queue(queue),
                 submitted_by: Some(PAUSED_BY.into()),
                 allow_all: false,
             },
@@ -683,6 +679,22 @@ impl ProbeStats {
 
 /// awa 0.6: `list_jobs` takes one tag and checks it in Rust after loading
 /// candidates (no tag index); counts come from `queue_overview`.
+#[cfg(not(feature = "awa07"))]
+fn available_in_queue(queue: String) -> awa_model::batch_operations::BatchOperationFilter {
+    awa_model::batch_operations::BatchOperationFilter {
+        queue: Some(queue),
+        state: Some(JobState::Available),
+        ..Default::default()
+    }
+}
+
+#[cfg(feature = "awa07")]
+fn available_in_queue(queue: String) -> awa_model::JobFilter {
+    awa_model::JobFilter::new()
+        .queue(queue)
+        .state(JobState::Available)
+}
+
 #[cfg(not(feature = "awa07"))]
 mod api {
     use awa_model::{admin, AwaError, JobRow, JobState, ListJobsFilter};

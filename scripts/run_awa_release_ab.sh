@@ -17,6 +17,13 @@
 # IDLE_MEMORY=1 adds it). ROUNDS (default 2) is rounds per arm. Cells already
 # in ab_index.tsv are skipped, so the script resumes.
 #
+# An arm may be awa 0.6 or 0.7 (scripts/awa_pin.sh). ARM_ENV_<arm> adds
+# settings to every cell of one arm, so two arms can share a revision:
+#
+#   ARMS="main=<sha> routes=<sha>" ARM_ENV_routes="AWA_CLAIM_ROUTES=1"
+#
+# SMOKE=1 runs every phase for 15 seconds, to check a setup.
+#
 # AWA_BENCH_FEATURES_<arm> sets an arm's awa-bench features (for example
 # AWA_BENCH_FEATURES_rc=finalize_gate). BENCH_PG_PORT (default 15561) is the
 # Postgres port. Other AWA_ and BENCH_ settings reach every cell.
@@ -74,9 +81,7 @@ prepare_arm() {
   (
     cd "$dir/awa-bench"
     git checkout -q -- Cargo.toml Cargo.lock
-    sed -i -E "s#^(awa-(model|worker|macros)) = \{ git = \"[^\"]+\", rev = \"[0-9a-f]+\" \}#\1 = { git = \"$AWA_GIT\", rev = \"$full\" }#" Cargo.toml
-    grep -q "rev = \"$full\"" Cargo.toml || { echo "awa-bench/Cargo.toml has no git pin to replace" >&2; exit 1; }
-    cargo update -q -p awa-model -p awa-worker -p awa-macros
+    bash "$ROOT/scripts/awa_pin.sh" "$full" "$dir" "$AWA_GIT" || exit 1
     local features_var="AWA_BENCH_FEATURES_${name}"
     SQLX_OFFLINE=true cargo build -q --release ${!features_var:+--features "${!features_var}"}
   ) >> "$RESULTS_ROOT/logs/prepare-$name.log" 2>&1 || { log "prepare $name failed (logs/prepare-$name.log)"; exit 1; }
@@ -127,7 +132,9 @@ run_cell() {
   name=$(arm_name "$arm"); dir=$(arm_dir "$arm")
   if grep -qP "^${name}\t${round}\t${cell}\t" "$INDEX"; then log "SKIP $name r$round $cell"; return; fi
   args=$(cell_args "$cell") || { log "unknown cell $cell"; return; }
-  envs=$(cell_env "$cell")
+  [[ "${SMOKE:-0}" == 1 ]] && args=$(sed -E 's/:[0-9]+[sm]( |$)/:15s\1/g' <<< "$args")
+  local arm_env_var="ARM_ENV_${name}"
+  envs="$(cell_env "$cell") ${!arm_env_var:-}"
   logf="$RESULTS_ROOT/logs/${name}-r${round}-${cell}.log"
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   log "START $name r$round $cell"
