@@ -9,7 +9,7 @@
 use async_trait::async_trait;
 use awa_macros::JobArgs;
 use awa_model::{
-    insert, insert_many_copy_from_pool, InsertParams, QueueStorage, QueueStorageConfig,
+    insert, insert_many_copy_from_pool, migrations, InsertParams, QueueStorage, QueueStorageConfig,
 };
 use awa_worker::{
     Client, JobContext, JobError, JobResult, QueueConfig, TransitionWorkerRole, Worker,
@@ -524,6 +524,24 @@ fn observer_enabled() -> bool {
     instance_id() == 0
 }
 
+/// Replica 0 normally migrates. In a rolling upgrade the first replica on the
+/// newer build may be another one, and awa refuses to start against an older
+/// schema, so it applies the migrations first, as a deploy would.
+async fn migrate_if_behind(pool: &sqlx::PgPool) {
+    let version = migrations::current_version(pool)
+        .await
+        .expect("Failed to read the awa schema version");
+    if version < migrations::CURRENT_VERSION {
+        let started = Instant::now();
+        migrations::run(pool).await.expect("Failed to migrate");
+        eprintln!(
+            "[awa] migrated schema v{version} to v{} in {:.2}s",
+            migrations::CURRENT_VERSION,
+            started.elapsed().as_secs_f64()
+        );
+    }
+}
+
 async fn wait_for_queue_storage_substrate(pool: &sqlx::PgPool, config: &QueueStorageConfig) {
     let mut required = vec![
         "queue_ring_state".to_string(),
@@ -783,6 +801,7 @@ pub async fn run() {
                 prepared
             } else {
                 wait_for_queue_storage_substrate(&pool, &storage).await;
+                migrate_if_behind(&pool).await;
                 (
                     QueueStorage::new(storage.clone()).expect("Invalid QueueStorageConfig"),
                     storage,
