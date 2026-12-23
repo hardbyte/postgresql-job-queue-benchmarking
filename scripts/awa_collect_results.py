@@ -75,7 +75,10 @@ def main() -> int:
             continue
         name = report.parent.relative_to(root).as_posix()
         files[f"{name}/report.md"] = report.read_text()
-        out += [f"## {name}", "", report.read_text().strip()[:6000], ""]
+        # The full report is in the archive; the violations matter most here.
+        text = report.read_text()
+        start = text.find("## Violations")
+        out += [f"## {name}", "", text[start if start >= 0 else 0 :].strip()[:12000], ""]
 
     files["results.md"] = "\n".join(out) + "\n"
     archive = root.with_name(root.name + ".tar.gz")
