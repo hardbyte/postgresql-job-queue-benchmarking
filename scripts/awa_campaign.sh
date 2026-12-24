@@ -64,7 +64,10 @@ stage_check() {
   unset ARMS RESULTS_ROOT
   python3 scripts/awa_release_report.py "$OUT/check" --baseline base --write-noise "$OUT/check/noise.json" \
     ${NOISE:+--noise "$NOISE"} > /dev/null
-  [[ -s "$OUT/check/report.md" ]]
+  # A failed or uncertain bound fails the stage, so a release script can stop on it.
+  local verdict=$?
+  [[ -s "$OUT/check/report.md" ]] && return "$verdict"
+  return 1
 }
 
 stage_profile() {
