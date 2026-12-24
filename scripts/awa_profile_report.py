@@ -4,8 +4,8 @@
     python3 scripts/awa_profile_report.py report OUT   # writes OUT/profile.md
     perf script | python3 scripts/awa_profile_report.py fold
 
-For each cell: the statements that used most database time in the clean
-phase, what the busy connections were doing, the tables read by sequential
+For each cell, in its clean phase and in its idle phase if it has one: the
+statements that used most database time, what the busy connections were doing, the tables read by sequential
 scan, and the functions that used most CPU in awa-bench.
 """
 
@@ -16,6 +16,7 @@ import csv
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 TOP = 20
@@ -27,28 +28,22 @@ def tsv(path: Path) -> list[list[str]]:
     return [line.split("\t") for line in path.read_text(errors="replace").splitlines() if "\t" in line]
 
 
-def window(cell: Path) -> tuple[float, float, float | None]:
-    """Epoch seconds of the clean phase and its median jobs/s."""
+def windows(cell: Path) -> dict[str, tuple[float, float, float | None]]:
+    """Each measured phase: its start and end in epoch seconds and its median jobs/s."""
     index = cell / "run" / "ab_index.tsv"
     rows = list(csv.DictReader(index.open(), delimiter="\t")) if index.exists() else []
-    if not rows:
-        return 0.0, float("inf"), None
-    run = Path(rows[-1]["run_dir"])
-    rate = None
+    raw = Path(rows[-1]["run_dir"], "raw.csv") if rows else None
+    if raw is None or not raw.exists():
+        return {"whole run": (0.0, float("inf"), None)}
     try:
-        phases = json.loads((run / "summary.json").read_text())["systems"]["awa"]["phases"]
-        rate = next((p.get("median_throughput_per_s") for n, p in phases.items() if n.startswith("clean")), None)
+        phases = json.loads(raw.with_name("summary.json").read_text())["systems"]["awa"]["phases"]
     except (OSError, ValueError, KeyError):
-        pass
-    from datetime import datetime
-
-    times = []
-    raw = run / "raw.csv"
-    if raw.exists():
-        for r in csv.DictReader(raw.open()):
-            if r["phase_label"].startswith("clean"):
-                times.append(datetime.fromisoformat(r["sampled_at"].replace("Z", "+00:00")).timestamp())
-    return (min(times), max(times), rate) if times else (0.0, float("inf"), rate)
+        phases = {}
+    times = collections.defaultdict(list)
+    for r in csv.DictReader(raw.open()):
+        if r["phase_label"].startswith(("clean", "idle")):
+            times[r["phase_label"]].append(datetime.fromisoformat(r["sampled_at"].replace("Z", "+00:00")).timestamp())
+    return {p: (min(t), max(t), phases.get(p, {}).get("median_throughput_per_s")) for p, t in times.items()}
 
 
 def deltas(rows: list[list[str]], start: float, end: float, key: int, numeric: slice) -> dict[str, tuple[list[float], list[str]]]:
@@ -69,28 +64,29 @@ def deltas(rows: list[list[str]], start: float, end: float, key: int, numeric: s
 def report(root: Path) -> str:
     out = ["# awa profile", ""]
     for cell in sorted(p for p in root.iterdir() if (p / "statements.tsv").exists()):
-        start, end, rate = window(cell)
-        out += [f"## {cell.name}", "", f"Clean phase: {rate:,.0f} jobs/s." if rate else "Clean phase rate unknown.", ""]
-        stats = deltas(tsv(cell / "statements.tsv"), start, end, 1, slice(2, 9))
-        total = sum(v[0][1] for v in stats.values()) or 1.0
-        out += [f"### Statements ({total / 1000:.2f} s of database time per second)", "",
-                "| share | ms/s | calls/s | mean ms | rows/call | buffers/call | WAL B/call | statement |", "|---|---|---|---|---|---|---|---|"]
-        for (calls, ms, rows, hit, read, _dirty, wal), row in sorted(stats.values(), key=lambda v: -v[0][1])[:TOP]:
-            n = calls or 1e-9
-            text = row[9].replace("|", "\\|")[:220]
-            out.append(f"| {ms / total:.0%} | {ms:,.1f} | {calls:,.1f} | {ms / n:.2f} | {rows / n:,.1f} | {(hit + read) / n:,.0f} | {wal / n:,.0f} | `{text}` |")
-        activity = [r for r in tsv(cell / "activity.tsv") if len(r) >= 7 and start <= float(r[0]) <= end]
-        ticks = len({r[0] for r in activity}) or 1
-        waits = collections.Counter((r[2], r[3], r[4]) for r in activity)
-        out += ["", f"### Busy connections (average {len(activity) / ticks:.1f} at a time)", "", "| average connections | wait | state |", "|---|---|---|"]
-        out += [f"| {n / ticks:.2f} | {a}:{b} | {s} |" for (a, b, s), n in waits.most_common(TOP)]
-        locks = collections.Counter((r[2] + ":" + r[3], r[6][:160]) for r in activity if r[2] in ("Lock", "LWLock"))
-        if locks:
-            out += ["", "Statements waiting on locks:", "", "| average connections | wait | statement |", "|---|---|---|"]
-            out += [f"| {n / ticks:.2f} | {w} | `{q.replace('|', chr(92) + '|')}` |" for (w, q), n in locks.most_common(12)]
-        tables = deltas(tsv(cell / "tables.tsv"), start, end, 1, slice(2, 14))
-        out += ["", "### Tables read by sequential scan", "", "| table | scans/s | rows read/s | index scans/s |", "|---|---|---|---|"]
-        out += [f"| {k} | {v[0]:,.1f} | {v[1]:,.0f} | {v[2]:,.1f} |" for k, (v, _) in sorted(tables.items(), key=lambda t: -t[1][0][1])[:12] if v[0] > 0]
+        out += [f"## {cell.name}", ""]
+        for phase, (start, end, rate) in windows(cell).items():
+            out += [f"### {phase}: " + (f"{rate:,.0f} jobs/s" if rate is not None else "rate unknown"), ""]
+            stats = deltas(tsv(cell / "statements.tsv"), start, end, 1, slice(2, 9))
+            total = sum(v[0][1] for v in stats.values()) or 1.0
+            out += [f"#### Statements ({total / 1000:.2f} s of database time per second)", "",
+                    "| share | ms/s | calls/s | mean ms | rows/call | buffers/call | WAL B/call | statement |", "|---|---|---|---|---|---|---|---|"]
+            for (calls, ms, rows, hit, read, _dirty, wal), row in sorted(stats.values(), key=lambda v: -v[0][1])[:TOP]:
+                n = calls or 1e-9
+                text = row[9].replace("|", "\\|")[:220]
+                out.append(f"| {ms / total:.0%} | {ms:,.1f} | {calls:,.1f} | {ms / n:.2f} | {rows / n:,.1f} | {(hit + read) / n:,.0f} | {wal / n:,.0f} | `{text}` |")
+            activity = [r for r in tsv(cell / "activity.tsv") if len(r) >= 7 and start <= float(r[0]) <= end]
+            ticks = len({r[0] for r in activity}) or 1
+            waits = collections.Counter((r[2], r[3], r[4]) for r in activity)
+            out += ["", f"#### Busy connections (average {len(activity) / ticks:.1f} at a time)", "", "| average connections | wait | state |", "|---|---|---|"]
+            out += [f"| {n / ticks:.2f} | {a}:{b} | {s} |" for (a, b, s), n in waits.most_common(TOP)]
+            locks = collections.Counter((r[2] + ":" + r[3], r[6][:160]) for r in activity if r[2] in ("Lock", "LWLock"))
+            if locks:
+                out += ["", "Statements waiting on locks:", "", "| average connections | wait | statement |", "|---|---|---|"]
+                out += [f"| {n / ticks:.2f} | {w} | `{q.replace('|', chr(92) + '|')}` |" for (w, q), n in locks.most_common(12)]
+            tables = deltas(tsv(cell / "tables.tsv"), start, end, 1, slice(2, 14))
+            out += ["", "#### Tables read by sequential scan", "", "| table | scans/s | rows read/s | index scans/s |", "|---|---|---|---|"]
+            out += [f"| {k} | {v[0]:,.1f} | {v[1]:,.0f} | {v[2]:,.1f} |" for k, (v, _) in sorted(tables.items(), key=lambda t: -t[1][0][1])[:12] if v[0] > 0]
         perf = cell / "perf.txt"
         out += ["", "### CPU in awa-bench", ""]
         if perf.exists() and perf.stat().st_size:

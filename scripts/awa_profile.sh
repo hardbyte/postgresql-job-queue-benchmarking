@@ -60,7 +60,7 @@ sample() {
       if command -v perf > /dev/null && [[ -n "$pid" ]] &&
          perf record -q -F 199 --call-graph fp -p "$pid" -o "$dir/perf.data" -- sleep 30 > "$dir/perf.log" 2>&1; then
         perf report -i "$dir/perf.data" --no-children --stdio -g none --percent-limit 0.3 > "$dir/perf.txt" 2>> "$dir/perf.log"
-        perf script -i "$dir/perf.data" 2>> "$dir/perf.log" | python3 "$ROOT/scripts/awa_profile_report.py" fold > "$dir/perf.folded"
+        perf script -i "$dir/perf.data" 2>> "$dir/perf.log" | python3 "$ROOT/scripts/awa_profile_report.py" fold | head -c 60000 > "$dir/perf.folded"
         rm -f "$dir/perf.data"
       else
         echo "no CPU profile: perf missing, not allowed, or no awa-bench process" >> "$dir/perf.log"

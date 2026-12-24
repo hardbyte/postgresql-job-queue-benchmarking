@@ -167,6 +167,8 @@ per-cell medians and fails the candidate when:
 - saturation throughput is more than 5% below the baseline;
 - claim p99 under load is more than 15% (plus 5 ms) above it;
 - idle transactions/s or WAL bytes/s are more than 10% above it;
+- peak Postgres private memory in any cell is more than 25% (plus 50 MB) above
+  it;
 - total Postgres private memory at 25 idle minutes is more than 50 MB above
   it, or any pooled connection grows more than 8 MB after minute 6.
 

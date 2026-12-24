@@ -15,6 +15,8 @@ Bounds:
   with load;
 - Postgres transactions/s and WAL bytes/s in idle phases no more than 10%
   (plus 1 transaction/s, 1 KiB/s) above the baseline;
+- peak Postgres private memory no more than 25% (plus 50 MB) above the
+  baseline in every cell;
 - idle30: total Postgres private memory at 25 minutes no more than 50 MB
   above the baseline, and no pooled connection still growing after minute 6
   (more than 8 MB between minute 6 and minute 25).
@@ -25,7 +27,8 @@ spread between rounds of the same arm (log scale, pooled over both arms and
 over --noise, the spread measured in earlier runs on this host). A change past
 its bound but inside the margin is UNCERTAIN: run more rounds. A bound smaller
 than its margin is listed too, because a change that size could be missed.
-Without any repeat there is no margin and the bounds apply as they are.
+The margin assumes that rounds
+vary independently. Without any repeat there is no margin and the bounds apply as they are.
 --write-noise saves the pooled spread for later runs.
 
 Writes report.md next to ab_index.tsv and prints it. Exits 1 when a bound
@@ -227,6 +230,7 @@ def main() -> int:
                     add_noise(noise, f"{cell}/{phase}/{key}", [phase_metrics(r["run_dir"], phase).get(key) for r in runs[arm]])
             if cell in SATURATION:
                 judge(cell, phase, "throughput", "median_throughput_per_s", runs, med, 0.05, 0.0, False)
+            judge(cell, phase, "peak Postgres memory MB", "peak_pg_memory_anon_mb", runs, med, 0.25, IDLE_MEMORY_MB, True)
             if phase.startswith("clean"):
                 judge(cell, phase, "claim p99 ms", "median_claim_p99_ms", runs, med, 0.15, 5.0, True)
             if phase.startswith("idle"):
