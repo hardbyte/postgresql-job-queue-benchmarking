@@ -69,6 +69,9 @@ SATURATION = {"sat_w64", "sat_tuned_k4", "sat_slow100"}
 POOLED_GROWTH_MB = 8.0
 IDLE_MEMORY_MB = 50.0
 SETTLE_S = 60.0
+# Below this a relative change means nothing: one prune is most of the WAL of a
+# quiet minute.
+FLOORS = {"pg_wal_bytes_per_s": 1024.0}
 
 
 def settled_rates(run_dir: str, phase: str) -> dict[str, float]:
@@ -161,7 +164,8 @@ Noise = dict[str, list[float]]  # "cell/phase/metric" -> [sum of squares, degree
 
 
 def add_noise(noise: Noise, name: str, values: list[float | None]) -> None:
-    logs = [math.log(v) for v in values if v]
+    floor = FLOORS.get(name.rsplit("/", 1)[-1], 0.0)
+    logs = [math.log(max(v, floor)) for v in values if v]
     if len(logs) < 2:
         return
     mean = statistics.fmean(logs)
@@ -230,14 +234,16 @@ def main() -> int:
             return
         m = margin(noise, f"{cell}/{phase}/{key}", (len(runs[base]), len(runs[cand])))
         change = c / b - 1
+        floor = FLOORS.get(key, 0.0)
+        floored = max(c, floor) / max(b, floor) - 1
         text = f"{cell} {phase}: {label} {fmt(c)} against {fmt(b)} ({change:+.1%}, bound {bound:.0%}, noise {'unknown' if m is None else f'{m:.0%}'})"
         limit = bound + slack / b
         worse = change if higher_is_worse else -change
         if worse > limit:
-            (failures if m is None or worse > m else uncertain).append(text)
+            (failures if m is None or (floored if higher_is_worse else -floored) > m else uncertain).append(text)
         elif m is not None and m > limit:
             blind.append(text)
-        if m is not None and abs(change) > m and worse <= limit:
+        if m is not None and abs(floored) > m and worse <= limit:
             changes.append(text)
 
     for cell in [c for c in PHASES if any(r["cell"] == c for r in rows)]:

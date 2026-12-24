@@ -77,3 +77,14 @@ def test_profile_counts_a_late_statement_from_when_it_appears():
     grown = deltas(rows, 0, 30, 1, slice(2, 3))
     assert grown["a"][0] == [1.0]
     assert grown["late"][0] == [0.5]
+
+
+def test_noise_ignores_swings_of_idle_wal_near_zero():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from awa_release_report import add_noise, margin
+
+    noise = {}
+    add_noise(noise, "idle/idle_1/pg_wal_bytes_per_s", [5.0, 900.0])
+    assert margin(noise, "idle/idle_1/pg_wal_bytes_per_s", (2, 2)) == 0.0
+    add_noise(noise, "idle/idle_1/pg_wal_bytes_per_s", [2000.0, 4000.0])
+    assert margin(noise, "idle/idle_1/pg_wal_bytes_per_s", (2, 2)) > 0.5
