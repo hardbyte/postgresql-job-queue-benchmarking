@@ -6,7 +6,8 @@
 # Runs release A/B cells (default: sat_tuned_k4 sat_w64 ref800 fanout_q200)
 # once each on an awa-bench built with line tables and frame pointers, and
 # saves for each cell, under $OUT/<cell>/:
-#   statements.tsv   pg_stat_statements, cumulative, every 15 s
+#   statements.tsv   pg_stat_statements with planning time, cumulative, every
+#                    15 s
 #   activity.tsv     what every busy awa connection is doing or waiting for,
 #                    sampled four times a second
 #   tables.tsv       pg_stat_user_tables and pg_statio, every 15 s
@@ -26,9 +27,9 @@ cells=("$@"); [[ ${#cells[@]} -eq 0 ]] && cells=(sat_tuned_k4 sat_w64 ref800 fan
 failed=0
 
 STATEMENTS="SELECT extract(epoch FROM clock_timestamp())::numeric(14,3), queryid, calls, total_exec_time::numeric(14,1), rows,
-  shared_blks_hit, shared_blks_read, shared_blks_dirtied, wal_bytes, left(regexp_replace(query, '\s+', ' ', 'g'), 400)
+  shared_blks_hit, shared_blks_read, shared_blks_dirtied, wal_bytes, total_plan_time::numeric(14,1), toplevel, left(regexp_replace(query, '\s+', ' ', 'g'), 300)
   FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = 'awa_bench')
-  ORDER BY total_exec_time DESC LIMIT 80"
+  ORDER BY total_exec_time + total_plan_time DESC LIMIT 200"
 ACTIVITY="SELECT extract(epoch FROM clock_timestamp())::numeric(14,3), pid, coalesce(wait_event_type, 'CPU'), coalesce(wait_event, 'CPU'),
   state, coalesce(query_id, 0), left(regexp_replace(query, '\s+', ' ', 'g'), 200)
   FROM pg_stat_activity WHERE datname = 'awa_bench' AND backend_type = 'client backend' AND state <> 'idle'
@@ -48,6 +49,8 @@ sample() {
   until [[ -n "$c" ]] && query "$c" "SELECT 1 FROM pg_stat_statements LIMIT 1" | grep -q 1; do
     [[ -e "$stop" ]] && return; sleep 1; c=$(container)
   done
+  query "$c" "ALTER SYSTEM SET pg_stat_statements.track_planning = on"
+  query "$c" "SELECT pg_reload_conf()" > /dev/null
   printf "SET compute_query_id = on;\n%s \\\\watch 0.25\n" "$ACTIVITY" |
     docker exec -i "$c" psql -U bench -d awa_bench -X -q -At -F $'\t' > "$dir/activity.tsv" 2> "$dir/activity.err" &
   while [[ ! -e "$stop" ]]; do

@@ -67,14 +67,19 @@ def report(root: Path) -> str:
         out += [f"## {cell.name}", ""]
         for phase, (start, end, rate) in windows(cell).items():
             out += [f"### {phase}: " + (f"{rate:,.0f} jobs/s" if rate is not None else "rate unknown"), ""]
-            stats = deltas(tsv(cell / "statements.tsv"), start, end, 1, slice(2, 9))
-            total = sum(v[0][1] for v in stats.values()) or 1.0
+            stats: dict[tuple[bool, str], list[float]] = {}
+            for values, row in deltas(tsv(cell / "statements.tsv"), start, end, 1, slice(2, 10)).values():
+                # One statement per ring slot is one statement here.
+                key = (row[10] == "t", re.sub(r"_\d+\b", "_N", row[11]))
+                stats[key] = [a + b for a, b in zip(stats.get(key, [0.0] * 8), values)]
+            total = sum(v[1] for (top, _), v in stats.items() if top) or 1.0
             out += [f"#### Statements ({total / 1000:.2f} s of database time per second)", "",
-                    "| share | ms/s | calls/s | mean ms | rows/call | buffers/call | WAL B/call | statement |", "|---|---|---|---|---|---|---|---|"]
-            for (calls, ms, rows, hit, read, _dirty, wal), row in sorted(stats.values(), key=lambda v: -v[0][1])[:TOP]:
+                    "Statements marked ↳ run inside a function, so their time is also part of the statement that called it.", "",
+                    "| share | ms/s | calls/s | mean ms | planning ms | rows/call | buffers/call | WAL B/call | statement |", "|---|---|---|---|---|---|---|---|---|"]
+            for (top, query), (calls, ms, rows, hit, read, _dirty, wal, plan) in sorted(stats.items(), key=lambda t: -t[1][1] - t[1][7])[:TOP]:
                 n = calls or 1e-9
-                text = row[9].replace("|", "\\|")[:220]
-                out.append(f"| {ms / total:.0%} | {ms:,.1f} | {calls:,.1f} | {ms / n:.2f} | {rows / n:,.1f} | {(hit + read) / n:,.0f} | {wal / n:,.0f} | `{text}` |")
+                text = ("" if top else "↳ ") + "`" + query.replace("|", "\\|")[:220] + "`"
+                out.append(f"| {ms / total:.0%} | {ms:,.1f} | {calls:,.1f} | {ms / n:.2f} | {plan / n:.2f} | {rows / n:,.1f} | {(hit + read) / n:,.0f} | {wal / n:,.0f} | {text} |")
             activity = [r for r in tsv(cell / "activity.tsv") if len(r) >= 7 and start <= float(r[0]) <= end]
             ticks = len({r[0] for r in activity}) or 1
             waits = collections.Counter((r[2], r[3], r[4]) for r in activity)
