@@ -21,6 +21,8 @@ from pathlib import Path
 
 TOP = 20
 
+SETTLE_S = 60.0
+
 
 def tsv(path: Path) -> list[list[str]]:
     if not path.exists():
@@ -43,20 +45,29 @@ def windows(cell: Path) -> dict[str, tuple[float, float, float | None]]:
     for r in csv.DictReader(raw.open()):
         if r["phase_label"].startswith(("clean", "idle")):
             times[r["phase_label"]].append(datetime.fromisoformat(r["sampled_at"].replace("Z", "+00:00")).timestamp())
-    return {p: (min(t), max(t), phases.get(p, {}).get("median_throughput_per_s")) for p, t in times.items()}
+    # The last jobs and the prunes that follow them run on into the idle phase.
+    settle = {p: SETTLE_S if p.startswith("idle") and max(t) - min(t) > 2 * SETTLE_S else 0.0 for p, t in times.items()}
+    return {p: (min(t) + settle[p], max(t), phases.get(p, {}).get("median_throughput_per_s")) for p, t in times.items()}
 
 
 def deltas(rows: list[list[str]], start: float, end: float, key: int, numeric: slice) -> dict[str, tuple[list[float], list[str]]]:
-    """Growth of cumulative counters between the first and last samples in the window."""
+    """Growth of cumulative counters between the first and last samples in the window.
+
+    The samples hold only the costliest statements, so one can enter the list
+    part-way through with calls made long before. It is counted from when it
+    first appears."""
     ticks = sorted({float(r[0]) for r in rows if start <= float(r[0]) <= end})
     if len(ticks) < 2:
         return {}
-    first = {r[key]: r for r in rows if abs(float(r[0]) - ticks[0]) < 1}
+    first: dict[str, list[str]] = {}
+    for r in rows:
+        if start <= float(r[0]) <= end:
+            first.setdefault(r[key], r)
     last = {r[key]: r for r in rows if abs(float(r[0]) - ticks[-1]) < 1}
     seconds = ticks[-1] - ticks[0]
     out = {}
     for k, row in last.items():
-        before = [float(x or 0) for x in first[k][numeric]] if k in first else [0.0] * len(row[numeric])
+        before = [float(x or 0) for x in first.get(k, row)[numeric]]
         out[k] = ([(float(a or 0) - b) / seconds for a, b in zip(row[numeric], before)], row)
     return out
 

@@ -53,3 +53,27 @@ def test_noise_from_an_earlier_run_judges_a_single_round(tmp_path):
     run_report(first, [1000, 1200, 850, 1100], [1000, 1200, 850, 1100], "--write-noise", str(noise))
     code, text = run_report(second, [1000], [900], "--noise", str(noise))
     assert code == 3 and "UNCERTAIN" in text
+
+
+def test_idle_rates_leave_out_the_first_minute(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from awa_release_report import phase_metrics
+
+    (tmp_path / "summary.json").write_text(json.dumps({"systems": {"awa": {"phases": {"idle_1": {"pg_wal_bytes_per_s": 9000.0}}}}}))
+    with (tmp_path / "raw.csv").open("w") as f:
+        out = csv.writer(f)
+        out.writerow(["elapsed_s", "phase_label", "metric", "value"])
+        for t in range(0, 185, 5):
+            # 1 MB of leftover work in the first 20 s, then 300 B/s.
+            out.writerow([1000 + t, "idle_1", "pg_wal_bytes", min(t, 20) * 50_000 + 300 * t])
+    assert phase_metrics(str(tmp_path), "idle_1")["pg_wal_bytes_per_s"] == pytest.approx(300)
+
+
+def test_profile_counts_a_late_statement_from_when_it_appears():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from awa_profile_report import deltas
+
+    rows = [["0", "a", "10"], ["15", "a", "25"], ["15", "late", "1000"], ["30", "a", "40"], ["30", "late", "1015"]]
+    grown = deltas(rows, 0, 30, 1, slice(2, 3))
+    assert grown["a"][0] == [1.0]
+    assert grown["late"][0] == [0.5]

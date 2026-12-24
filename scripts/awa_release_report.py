@@ -13,8 +13,8 @@ Bounds:
 - throughput in the saturation cells no more than 5% below the baseline;
 - claim p99 no more than 15% (plus 5 ms) above the baseline in every cell
   with load;
-- Postgres transactions/s and WAL bytes/s in idle phases no more than 10%
-  (plus 1 transaction/s, 1 KiB/s) above the baseline;
+- Postgres transactions/s and WAL bytes/s in idle phases, after their first
+  minute, no more than 10% (plus 1 transaction/s, 1 KiB/s) above the baseline;
 - peak Postgres private memory no more than 25% (plus 50 MB) above the
   baseline in every cell;
 - idle30: total Postgres private memory at 25 minutes no more than 50 MB
@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import functools
 import json
 import math
 import statistics
@@ -67,15 +68,37 @@ METRICS = [
 SATURATION = {"sat_w64", "sat_tuned_k4", "sat_slow100"}
 POOLED_GROWTH_MB = 8.0
 IDLE_MEMORY_MB = 50.0
+SETTLE_S = 60.0
 
 
+def settled_rates(run_dir: str, phase: str) -> dict[str, float]:
+    """Transactions and WAL per second in an idle phase, without its first
+    minute: the last jobs and the prunes that follow them run on into it."""
+    path = Path(run_dir, "raw.csv")
+    if not path.exists():
+        return {}
+    points: dict[str, list[tuple[float, float]]] = {"pg_db_xacts_total": [], "pg_wal_bytes": []}
+    with path.open() as f:
+        for r in csv.DictReader(f):
+            if r["phase_label"] == phase and r["metric"] in points:
+                points[r["metric"]].append((float(r["elapsed_s"]), float(r["value"])))
+    rates = {}
+    for metric, key in (("pg_db_xacts_total", "pg_db_xacts_per_s"), ("pg_wal_bytes", "pg_wal_bytes_per_s")):
+        settled = [p for p in points[metric] if p[0] >= points[metric][0][0] + SETTLE_S]
+        if len(settled) > 1 and settled[-1][0] > settled[0][0]:
+            rates[key] = (settled[-1][1] - settled[0][1]) / (settled[-1][0] - settled[0][0])
+    return rates
+
+
+@functools.lru_cache(maxsize=None)
 def phase_metrics(run_dir: str, phase: str) -> dict[str, float]:
     try:
         summary = json.loads(Path(run_dir, "summary.json").read_text())
     except (OSError, ValueError):
         return {}
     values = summary.get("systems", {}).get("awa", {}).get("phases", {}).get(phase, {})
-    return {k: v for k, v in values.items() if isinstance(v, (int, float))}
+    metrics = {k: v for k, v in values.items() if isinstance(v, (int, float))}
+    return metrics | settled_rates(run_dir, phase) if phase.startswith("idle") else metrics
 
 
 def median(values: list[float]) -> float | None:
