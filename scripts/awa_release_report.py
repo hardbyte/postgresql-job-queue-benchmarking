@@ -2,6 +2,7 @@
 
     python3 scripts/awa_release_report.py RESULTS_ROOT [--baseline ARM]
         [--baseline-index EARLIER_ROOT/ab_index.tsv]
+        [--noise NOISE.json] [--write-noise NOISE.json]
 
 The baseline arm (default: the arm listed first in ab_index.tsv) is compared
 with the other arm, cell by cell, on the median over rounds. With
@@ -18,8 +19,17 @@ Bounds:
   above the baseline, and no pooled connection still growing after minute 6
   (more than 8 MB between minute 6 and minute 25).
 
+Two runs of one build differ, so each bounded number also gets a noise
+margin: three standard errors of the difference between the arms, from the
+spread between rounds of the same arm (log scale, pooled over both arms and
+over --noise, the spread measured in earlier runs on this host). A change past
+its bound but inside the margin is UNCERTAIN: run more rounds. A bound smaller
+than its margin is listed too, because a change that size could be missed.
+Without any repeat there is no margin and the bounds apply as they are.
+--write-noise saves the pooled spread for later runs.
+
 Writes report.md next to ab_index.tsv and prints it. Exits 1 when a bound
-fails.
+fails, 3 when the worst result is UNCERTAIN.
 """
 
 from __future__ import annotations
@@ -28,6 +38,7 @@ import argparse
 import collections
 import csv
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
@@ -119,6 +130,29 @@ def pooled_growth(tsv: Path) -> tuple[list[float], dict[str, float]]:
     return growth, named
 
 
+Noise = dict[str, list[float]]  # "cell/phase/metric" -> [sum of squares, degrees of freedom]
+
+
+def add_noise(noise: Noise, name: str, values: list[float | None]) -> None:
+    logs = [math.log(v) for v in values if v]
+    if len(logs) < 2:
+        return
+    mean = statistics.fmean(logs)
+    entry = noise.setdefault(name, [0.0, 0])
+    entry[0] += sum((x - mean) ** 2 for x in logs)
+    entry[1] += len(logs) - 1
+
+
+def margin(noise: Noise, name: str, rounds: tuple[int, int]) -> float | None:
+    """Relative change between two arms that noise alone rarely exceeds."""
+    squares, freedom = noise.get(name, [0.0, 0])
+    if freedom < 1 or not all(rounds):
+        return None
+    # Too few repeats understate the spread; 1 + 2/freedom roughly corrects it.
+    sd = math.sqrt(squares / freedom) * (1 + 2 / freedom)
+    return math.exp(3 * sd * math.sqrt(1 / rounds[0] + 1 / rounds[1])) - 1
+
+
 def fmt(value: float | None) -> str:
     if value is None:
         return "–"
@@ -130,6 +164,8 @@ def main() -> int:
     parser.add_argument("results_root")
     parser.add_argument("--baseline")
     parser.add_argument("--baseline-index")
+    parser.add_argument("--noise")
+    parser.add_argument("--write-noise")
     args = parser.parse_args()
     root = Path(args.results_root)
 
@@ -155,7 +191,27 @@ def main() -> int:
     cand = next(a for a in arms if a != base)
     revs = {r["arm"]: (r.get("awa_rev") or "")[:10] for r in rows}
     out = [f"# awa release A/B: {cand} ({revs[cand]}) vs {base} ({revs[base]})", ""]
-    failures = []
+    failures: list[str] = []
+    uncertain: list[str] = []
+    blind: list[str] = []
+    changes: list[str] = []
+    noise: Noise = json.loads(Path(args.noise).read_text()) if args.noise else {}
+
+    def judge(cell: str, phase: str, label: str, key: str, runs: dict, med: dict, bound: float, slack: float, higher_is_worse: bool) -> None:
+        b, c = med[base][key], med[cand][key]
+        if not b or c is None:
+            return
+        m = margin(noise, f"{cell}/{phase}/{key}", (len(runs[base]), len(runs[cand])))
+        change = c / b - 1
+        text = f"{cell} {phase}: {label} {fmt(c)} against {fmt(b)} ({change:+.1%}, bound {bound:.0%}, noise {'unknown' if m is None else f'{m:.0%}'})"
+        limit = bound + slack / b
+        worse = change if higher_is_worse else -change
+        if worse > limit:
+            (failures if m is None or worse > m else uncertain).append(text)
+        elif m is not None and m > limit:
+            blind.append(text)
+        if m is not None and abs(change) > m and worse <= limit:
+            changes.append(text)
 
     for cell in [c for c in PHASES if any(r["cell"] == c for r in rows)]:
         for phase in PHASES[cell]:
@@ -166,18 +222,16 @@ def main() -> int:
                 per_run = [phase_metrics(r["run_dir"], phase) for r in runs[arm]]
                 med[arm] = {key: median([m.get(key) for m in per_run]) for _, key in METRICS}
                 out.append(f"| {arm} | {len(per_run)} | " + " | ".join(fmt(med[arm][k]) for _, k in METRICS) + " |")
-            b, c = med[base], med[cand]
-            loaded = phase.startswith("clean")
-            if cell in SATURATION and b["median_throughput_per_s"] and c["median_throughput_per_s"] is not None:
-                if c["median_throughput_per_s"] < 0.95 * b["median_throughput_per_s"]:
-                    failures.append(f"{cell}: throughput {fmt(c['median_throughput_per_s'])} < 95% of {fmt(b['median_throughput_per_s'])}")
-            if loaded and b["median_claim_p99_ms"] is not None and c["median_claim_p99_ms"] is not None:
-                if c["median_claim_p99_ms"] > 1.15 * b["median_claim_p99_ms"] + 5:
-                    failures.append(f"{cell}: claim p99 {fmt(c['median_claim_p99_ms'])} ms > 115% of {fmt(b['median_claim_p99_ms'])} ms + 5")
+            for arm in arms:
+                for _, key in METRICS:
+                    add_noise(noise, f"{cell}/{phase}/{key}", [phase_metrics(r["run_dir"], phase).get(key) for r in runs[arm]])
+            if cell in SATURATION:
+                judge(cell, phase, "throughput", "median_throughput_per_s", runs, med, 0.05, 0.0, False)
+            if phase.startswith("clean"):
+                judge(cell, phase, "claim p99 ms", "median_claim_p99_ms", runs, med, 0.15, 5.0, True)
             if phase.startswith("idle"):
-                for key, slack, label in (("pg_db_xacts_per_s", 1.0, "xacts/s"), ("pg_wal_bytes_per_s", 1024.0, "WAL B/s")):
-                    if b[key] is not None and c[key] is not None and c[key] > 1.10 * b[key] + slack:
-                        failures.append(f"{cell} {phase}: {label} {fmt(c[key])} > 110% of {fmt(b[key])}")
+                judge(cell, phase, "xacts/s", "pg_db_xacts_per_s", runs, med, 0.10, 1.0, True)
+                judge(cell, phase, "WAL B/s", "pg_wal_bytes_per_s", runs, med, 0.10, 1024.0, True)
             out.append("")
 
         if cell == "idle30":
@@ -197,11 +251,19 @@ def main() -> int:
             out.append("")
 
     out += ["## Verdict", ""]
-    out += [f"- FAIL: {f}" for f in failures] or ["- PASS: every cell within the release bounds."]
+    out += [f"- FAIL: {f}" for f in failures] + [f"- UNCERTAIN, run more rounds: {f}" for f in uncertain]
+    if not failures and not uncertain:
+        out.append("- PASS: every cell within the release bounds.")
+    if changes:
+        out += ["", "Changes larger than noise but within bounds:", "", *(f"- {f}" for f in changes)]
+    if blind:
+        out += ["", "Within bounds, but too noisy to rule out a change past the bound:", "", *(f"- {f}" for f in blind)]
     text = "\n".join(out) + "\n"
     (root / "report.md").write_text(text)
     print(text)
-    return 1 if failures else 0
+    if args.write_noise:
+        Path(args.write_noise).write_text(json.dumps(noise, indent=1, sort_keys=True) + "\n")
+    return 1 if failures else 3 if uncertain else 0
 
 
 if __name__ == "__main__":

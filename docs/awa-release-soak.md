@@ -170,6 +170,21 @@ per-cell medians and fails the candidate when:
 - total Postgres private memory at 25 idle minutes is more than 50 MB above
   it, or any pooled connection grows more than 8 MB after minute 6.
 
+The report also measures how much rounds of one build differ. A result past a
+limit but inside that noise is UNCERTAIN (exit 3) and needs more rounds. Each
+build is checked against the revision it claims before and after every cell
+(`scripts/awa_verify_build.sh`).
+
+**Before each release,** run the speed check against the last release, on a
+quiet host:
+
+    BASE=<last release> CAND=<commit to release> bash scripts/awa_campaign.sh check profile
+
+`check` takes about four hours: four rounds of the loaded cells and two of the
+idle one. It measures both builds afresh, because a stored baseline drifts with
+the host. It writes the noise it found to `check/noise.json`; pass an earlier
+one as `NOISE=<file>` to judge a shorter run. `profile` adds the candidate's
+top statements, waits, sequential scans and CPU stacks (`profile/profile.md`).
 
 Give an arm its own settings with `ARM_ENV_<arm>`; two arms may then share a
 revision. This compares awa 0.7's opt-in claim routing with it off:

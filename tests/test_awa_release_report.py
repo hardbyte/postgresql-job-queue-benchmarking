@@ -1,0 +1,55 @@
+import csv
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_report(tmp_path: Path, base: list[float], cand: list[float], *args: str) -> tuple[int, str]:
+    """A sat_w64-only A/B whose rounds had these jobs/s."""
+    with (tmp_path / "ab_index.tsv").open("w") as f:
+        out = csv.writer(f, delimiter="\t")
+        out.writerow(["arm", "round", "cell", "run_dir", "exit_code", "started_at", "ended_at", "awa_rev"])
+        for arm, rates in (("base", base), ("cand", cand)):
+            for i, rate in enumerate(rates, 1):
+                run = tmp_path / f"{arm}-{i}"
+                run.mkdir()
+                metrics = {"median_throughput_per_s": rate, "median_claim_p99_ms": 100.0}
+                (run / "summary.json").write_text(json.dumps({"systems": {"awa": {"phases": {"clean": metrics}}}}))
+                out.writerow([arm, i, "sat_w64", run, 0, "", "", arm * 10])
+    done = subprocess.run(
+        [sys.executable, ROOT / "scripts/awa_release_report.py", tmp_path, "--baseline", "base", *args],
+        capture_output=True, text=True,
+    )
+    assert done.stderr == ""
+    return done.returncode, done.stdout
+
+
+@pytest.mark.parametrize(
+    ("base", "cand", "code", "expected"),
+    [
+        ([1000, 1010, 990, 1000], [900, 905, 895, 900], 1, "- FAIL: sat_w64 clean: throughput 900"),
+        ([1000, 1200, 850, 1100], [900, 1100, 800, 1000], 3, "- UNCERTAIN, run more rounds: sat_w64 clean: throughput"),
+        ([1000, 1200, 850, 1100], [1000, 1200, 850, 1100], 0, "too noisy to rule out"),
+        ([1000, 1010, 990, 1000], [1200, 1210, 1190, 1200], 0, "Changes larger than noise"),
+        ([1000, 1010, 990, 1000], [1000, 1010, 990, 1000], 0, "- PASS: every cell within the release bounds.\n"),
+        ([1000], [900], 1, "noise unknown"),
+    ],
+)
+def test_verdict_allows_for_noise(tmp_path, base, cand, code, expected):
+    assert run_report(tmp_path, base, cand)[0] == code
+    assert expected in (tmp_path / "report.md").read_text()
+
+
+def test_noise_from_an_earlier_run_judges_a_single_round(tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    noise = tmp_path / "noise.json"
+    run_report(first, [1000, 1200, 850, 1100], [1000, 1200, 850, 1100], "--write-noise", str(noise))
+    code, text = run_report(second, [1000], [900], "--noise", str(noise))
+    assert code == 3 and "UNCERTAIN" in text

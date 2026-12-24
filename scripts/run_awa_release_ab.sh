@@ -64,6 +64,8 @@ resolve_rev() {
   { grep -F '^{}' <<< "$lines" || head -1 <<< "$lines"; } | head -1 | cut -f1
 }
 
+arm_binary() { echo "${CARGO_TARGET_DIR:-$1/awa-bench/target}/release/awa-bench"; }
+
 # A worktree of this checkout's HEAD with awa-bench pinned to the arm's awa
 # revision, built once.
 prepare_arm() {
@@ -83,9 +85,11 @@ prepare_arm() {
     git checkout -q -- Cargo.toml Cargo.lock
     bash "$ROOT/scripts/awa_pin.sh" "$full" "$dir" "$AWA_GIT" || exit 1
     local features_var="AWA_BENCH_FEATURES_${name}"
-    SQLX_OFFLINE=true cargo build -q --release ${!features_var:+--features "${!features_var}"}
+    SQLX_OFFLINE=true cargo build -q --release ${!features_var:+--features "${!features_var}"} || exit 1
+    bash "$ROOT/scripts/awa_verify_build.sh" "$(arm_binary "$dir")" "$full"
   ) >> "$RESULTS_ROOT/logs/prepare-$name.log" 2>&1 || { log "prepare $name failed (logs/prepare-$name.log)"; exit 1; }
   echo "$full" > "$RESULTS_ROOT/logs/rev-$name"
+  tail -1 "$RESULTS_ROOT/logs/prepare-$name.log" >> "$RESULTS_ROOT/run.log"
   log "arm $name at awa $full in $dir"
 }
 
@@ -148,6 +152,9 @@ run_cell() {
       uv run --frozen bench run --systems awa $args ) > "$logf" 2>&1
   rc=$?
   [[ -n "$sp" ]] && { kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null; }
+  # The harness runs cargo build itself, so check what it ran.
+  bash scripts/awa_verify_build.sh "$(arm_binary "$dir")" "$(cat "$RESULTS_ROOT/logs/rev-$name")" >> "$logf" 2>&1 ||
+    { log "WRONG BUILD in $name r$round $cell (see its log)"; rc=97; }
   rundir=$(grep -oE 'results/custom-[0-9TZ]+-[a-f0-9]+' "$logf" | head -1)
   echo -e "${name}\t${round}\t${cell}\t${dir}/${rundir}\t${rc}\t${started}\t$(date -u +%Y-%m-%dT%H:%M:%SZ)\t$(cat "$RESULTS_ROOT/logs/rev-$name")" >> "$INDEX"
   log "END   $name r$round $cell rc=$rc"

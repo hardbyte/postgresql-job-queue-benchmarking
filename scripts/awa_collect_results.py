@@ -69,6 +69,9 @@ def main() -> int:
             accounting = [line for line in log.read_text().splitlines() if "ACCOUNTING" in line]
             out += [f"- {line}" for line in accounting] + [""]
 
+    for extra in sorted([*root.rglob("profile.md"), *root.rglob("noise.json"), *root.rglob("perf.folded"), *root.rglob("perf.txt")]):
+        files[extra.relative_to(root).as_posix()] = extra.read_text(errors="replace")
+
     seen = {index.parent for index in indexes}
     for report in sorted(root.rglob("report.md")):
         if report.parent in seen:

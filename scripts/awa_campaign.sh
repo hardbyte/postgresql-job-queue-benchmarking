@@ -17,9 +17,14 @@
 #   persona-base  an hour on one revision (~1.25 h each with the build)
 #   routes        A/B of the candidate with claim routing off and on
 #                 (~1.75 h); needs awa schema v066
+#   check         the release speed check: the A/B's loaded cells over four
+#                 rounds and its idle cell over two, judged against limits
+#                 that allow for this host's measured noise (~4 h)
+#   profile       the candidate's statements, waits and CPU stacks under load
+#                 (~40 min; scripts/awa_profile.sh)
 #   collect       results.md and an archive (also runs after the others)
 #
-# stress and backlog use the builds that ab makes. Postgres data for every
+# check and profile run only when named. stress and backlog use the builds that ab makes. Postgres data for every
 # stage but the persona soaks is under $WORK/arms/<arm>/.pgdata, so put WORK
 # on the disk to measure.
 #
@@ -49,6 +54,23 @@ stage_ab() {
     bash scripts/run_awa_release_ab.sh || return 1
   python3 scripts/awa_release_report.py "$OUT/ab" --baseline base > /dev/null
   [[ -s "$OUT/ab/report.md" ]]
+}
+
+stage_check() {
+  export ARMS="base=$BASE cand=$CAND" RESULTS_ROOT="$OUT/check"
+  local loaded=4; [[ "$SMOKE" == 1 ]] && loaded=2
+  ROUNDS=$rounds bash scripts/run_awa_release_ab.sh || return 1
+  ROUNDS=$loaded bash scripts/run_awa_release_ab.sh sat_w64 sat_tuned_k4 ref800 fanout_q200 || return 1
+  unset ARMS RESULTS_ROOT
+  python3 scripts/awa_release_report.py "$OUT/check" --baseline base --write-noise "$OUT/check/noise.json" \
+    ${NOISE:+--noise "$NOISE"} > /dev/null
+  [[ -s "$OUT/check/report.md" ]]
+}
+
+stage_profile() {
+  local cells=(sat_tuned_k4 sat_w64 ref800 fanout_q200)
+  [[ "$SMOKE" == 1 ]] && cells=(sat_tuned_k4)
+  REV="$CAND" OUT="$OUT/profile" ARM_ROOT="$WORK/profile-arms" bash scripts/awa_profile.sh "${cells[@]}"
 }
 
 stage_memory() {
@@ -109,7 +131,7 @@ stage_collect() { python3 scripts/awa_collect_results.py "$OUT"; }
 stages=("$@")
 [[ ${#stages[@]} -eq 0 ]] && stages=(ab memory stress backlog persona-cand persona-base routes)
 for stage in "${stages[@]}"; do
-  case "$stage" in ab|memory|stress|backlog|persona-cand|persona-base|routes|collect) ;; *) echo "unknown stage: $stage" >&2; exit 2 ;; esac
+  case "$stage" in ab|check|profile|memory|stress|backlog|persona-cand|persona-base|routes|collect) ;; *) echo "unknown stage: $stage" >&2; exit 2 ;; esac
 done
 say "harness $(git rev-parse HEAD) base $BASE cand $CAND smoke $SMOKE stages ${stages[*]}"
 for stage in "${stages[@]}"; do
