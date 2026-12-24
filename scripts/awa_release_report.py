@@ -49,6 +49,7 @@ from pathlib import Path
 PHASES = {
     "sat_w64": ["clean"],
     "sat_tuned_k4": ["clean"],
+    "sat_slow100": ["clean"],
     "ref800": ["clean"],
     "idle": ["idle_1"],
     "fanout_q200": ["clean_1", "idle_1"],
@@ -63,7 +64,7 @@ METRICS = [
     ("WAL B/s", "pg_wal_bytes_per_s"),
     ("pg mem MB", "peak_pg_memory_anon_mb"),
 ]
-SATURATION = {"sat_w64", "sat_tuned_k4"}
+SATURATION = {"sat_w64", "sat_tuned_k4", "sat_slow100"}
 POOLED_GROWTH_MB = 8.0
 IDLE_MEMORY_MB = 50.0
 

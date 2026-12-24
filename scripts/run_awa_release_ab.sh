@@ -14,7 +14,8 @@
 # arm has its own compose project and Postgres container. Cells: sat_w64,
 # sat_tuned_k4, ref800, idle, fanout_q200 (default: all five) and idle30 (a
 # 30-minute idle phase that samples every Postgres backend's private memory;
-# IDLE_MEMORY=1 adds it). ROUNDS (default 2) is rounds per arm. Cells already
+# IDLE_MEMORY=1 adds it), and sat_slow100 (100 ms jobs, so that the workers
+# are the limit; only when named). ROUNDS (default 2) is rounds per arm. Cells already
 # in ab_index.tsv are skipped, so the script resumes.
 #
 # An arm may be awa 0.6 or 0.7 (scripts/awa_pin.sh). ARM_ENV_<arm> adds
@@ -116,6 +117,7 @@ cell_args() {
   case "$1" in
     sat_w64) echo "--producer-rate 50000 --producer-mode depth-target --target-depth 4000 --worker-count 64 --phase warmup=warmup:30s --phase clean=clean:150s" ;;
     sat_tuned_k4) echo "--producer-rate 50000 --producer-mode depth-target --target-depth 4000 --replicas 1 --worker-count 128 --queue-count 4 --phase warmup=warmup:30s --phase clean=clean:150s" ;;
+    sat_slow100) echo "--producer-rate 50000 --producer-mode depth-target --target-depth 4000 --worker-count 50 --job-work-ms 100 --phase warmup=warmup:30s --phase clean=clean:150s" ;;
     ref800) echo "--producer-rate 800 --worker-count 32 --phase warmup=warmup:60s --phase clean=clean:300s" ;;
     idle) echo "--producer-rate 200 --worker-count 8 --phase warmup=warmup:60s --phase idle_1=idle-background(rate=0):10m" ;;
     fanout_q200) echo "--producer-rate 200 --worker-count 16 --queue-count 200 --phase warmup=warmup:60s --phase clean_1=clean:4m --phase idle_1=idle-background(rate=0):3m" ;;
